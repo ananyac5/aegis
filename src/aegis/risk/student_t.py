@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 
 from scipy.stats import t
+from scipy.optimize import minimize
 
 from aegis.risk.value_at_risk import validate_risk_inputs
 
@@ -9,28 +10,61 @@ from aegis.risk.value_at_risk import validate_risk_inputs
 def fit_student_t(
     returns: pd.Series
 ) -> dict[str, float]:
-    """Fit a Student's t-distribution using maximum likelihood."""
+    """Fit Student's t using constrained maximum likelihood."""
 
     returns = validate_risk_inputs(returns, 0.95)
 
-    if returns.std(ddof=1) == 0:
+    values = returns.to_numpy()
+
+    center = float(values.mean())
+    volatility = float(values.std(ddof=1))
+
+    if volatility <= 0:
         raise ValueError("Returns must have positive volatility.")
 
-    df, location, scale = t.fit(returns.to_numpy())
+    standardized = (values - center) / volatility
 
-    if not np.isfinite([df, location, scale]).all():
-        raise ValueError("Invalid fitted parameters.")
+    def negative_log_likelihood(parameters):
 
-    if df <= 2 or scale <= 0:
-        raise ValueError(
-            "Fitted distribution must have finite variance "
-            "and positive scale."
+        df, location, log_scale = parameters
+
+        scale = np.exp(log_scale)
+
+        return float(
+            -t.logpdf(
+                standardized,
+                df,
+                loc=location,
+                scale=scale
+            ).sum()
         )
+
+    result = minimize(
+        negative_log_likelihood,
+        x0=[5.0, 0.0, np.log(0.8)],
+        method="L-BFGS-B",
+        bounds=[
+            (2.01, 500.0),
+            (None, None),
+            (-10.0, 5.0)
+        ]
+    )
+
+    if not result.success or not np.isfinite(result.fun):
+        raise ValueError(
+            "Student's t optimization failed."
+        )
+
+    df, location, log_scale = result.x
 
     return {
         "degrees_of_freedom": float(df),
-        "location": float(location),
-        "scale": float(scale)
+        "location": float(
+            center + location * volatility
+        ),
+        "scale": float(
+            np.exp(log_scale) * volatility
+        )
     }
 
 
@@ -38,7 +72,6 @@ def student_t_risk(
     returns: pd.Series,
     confidence: float = 0.95
 ) -> dict[str, float]:
-    """Estimate VaR and ES under a fitted Student's t model."""
 
     returns = validate_risk_inputs(
         returns, confidence
