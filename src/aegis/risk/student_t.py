@@ -10,7 +10,6 @@ from aegis.risk.value_at_risk import validate_risk_inputs
 def fit_student_t(
     returns: pd.Series
 ) -> dict[str, float]:
-    """Fit Student's t using constrained maximum likelihood."""
 
     returns = validate_risk_inputs(returns, 0.95)
 
@@ -27,7 +26,6 @@ def fit_student_t(
     def negative_log_likelihood(parameters):
 
         df, location, log_scale = parameters
-
         scale = np.exp(log_scale)
 
         return float(
@@ -39,20 +37,56 @@ def fit_student_t(
             ).sum()
         )
 
+    bounds = [
+        (2.01, 500.0),
+        (None, None),
+        (-10.0, 5.0)
+    ]
+
     result = minimize(
         negative_log_likelihood,
         x0=[5.0, 0.0, np.log(0.8)],
         method="L-BFGS-B",
-        bounds=[
-            (2.01, 500.0),
-            (None, None),
-            (-10.0, 5.0)
-        ]
+        bounds=bounds,
+        options={
+            "maxiter": 1000,
+            "maxls": 50,
+            "ftol": 1e-9
+        }
     )
 
     if not result.success or not np.isfinite(result.fun):
-        raise ValueError(
-            "Student's t optimization failed."
+
+        candidates = []
+
+        for initial_df in [3.0, 10.0, 30.0]:
+
+            attempt = minimize(
+                negative_log_likelihood,
+                x0=[
+                    initial_df,
+                    0.0,
+                    np.log(0.8)
+                ],
+                method="Powell",
+                bounds=bounds,
+                options={
+                    "maxiter": 1000,
+                    "ftol": 1e-9
+                }
+            )
+
+            if attempt.success and np.isfinite(attempt.fun):
+                candidates.append(attempt)
+
+        if not candidates:
+            raise ValueError(
+                "Student's t optimization failed."
+            )
+
+        result = min(
+            candidates,
+            key=lambda candidate: candidate.fun
         )
 
     df, location, log_scale = result.x
